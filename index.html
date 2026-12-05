@@ -365,7 +365,7 @@
 
             <!-- Utility Actions Bar -->
             <div class="pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5">
+                <div class="flex flex-wrap items-center gap-1.5">
                     <button type="button" onclick="openClearPlayedModal()"
                         class="text-xs font-semibold text-gray-500 hover:text-phiman-red px-2.5 py-1.5 rounded-lg hover:bg-red-50 transition">
                         🗑️ ล้างที่เปิดแล้ว
@@ -373,6 +373,10 @@
                     <button type="button" onclick="openResetDayModal()"
                         class="text-xs font-semibold text-phiman-red bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-lg transition">
                         🔄 รีเซ็ตคิววันนี้ทั้งหมด
+                    </button>
+                    <button type="button" onclick="copyGasCode()"
+                        class="text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 px-2.5 py-1.5 rounded-lg transition">
+                        📋 คัดลอก Code.gs (เชื่อม GitHub)
                     </button>
                 </div>
                 <span class="text-[11px] text-gray-400">รีเซ็ตอัตโนมัติทุกวันใหม่</span>
@@ -442,30 +446,39 @@
     <!-- ==================== TOAST NOTIFICATION CONTAINER ==================== -->
     <div id="toast-container" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 w-[90%] max-w-sm pointer-events-none"></div>
 
-    <!-- ==================== APPLICATION LOGIC (REAL-TIME SYNC) ==================== -->
+    <!-- ==================== APPLICATION LOGIC (GITHUB PAGES + REAL-TIME SYNC) ==================== -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { getFirestore, doc, setDoc, updateDoc, deleteDoc, addDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         // =====================================================================
-        // CONFIGURATION
+        // CONFIGURATION (ตั้งค่าสำหรับเว็บที่โฮสต์บน GitHub Pages)
         // =====================================================================
         // รหัสผ่าน PIN สำหรับสภานักเรียนเข้าหลังบ้านดีเจ (แก้ไขได้ตามต้องการ)
         const ADMIN_PIN = '1234';
 
-        // Environment Config สำหรับซิงก์ข้อมูลทุกเครื่องแบบเรียลไทม์
+        // ⭐ วิธีที่ 1 (แนะนำ - ง่ายและฟรี): วาง URL ของ Google Apps Script Web App (ลงท้ายด้วย /exec)
+        // เมื่อวางลิงก์แล้ว push ขึ้น GitHub ทุกเครื่องจะซิงก์ข้อมูลผ่าน Google Sheets ตรงกันทันที!
+        const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbwuiUykA1qHEzAw3JcMRPz5by3DZKgK_mJmYRfNsfJPPbfuW3GhzMTYPYIbKzNv4pdAEw/exec';
+
+        // ⭐ วิธีที่ 2 (ทางเลือก): หรือวาง Firebase Config ของคุณเองที่นี่ (ถ้าใช้ Firebase แทน Google Sheets)
+        const CUSTOM_FIREBASE_CONFIG = null;
+
+        // Environment Config สำหรับหน้า Preview
         const appId = typeof __app_id !== 'undefined' && __app_id ? __app_id : 'phiman-morning-sound';
-        let firebaseConfig = null;
-        try {
-            if (typeof __firebase_config !== 'undefined' && __firebase_config) {
-                firebaseConfig = typeof __firebase_config === 'string'
-                    ? JSON.parse(__firebase_config)
-                    : __firebase_config;
+        let firebaseConfig = CUSTOM_FIREBASE_CONFIG;
+        if (!firebaseConfig) {
+            try {
+                if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+                    firebaseConfig = typeof __firebase_config === 'string'
+                        ? JSON.parse(__firebase_config)
+                        : __firebase_config;
+                }
+            } catch (err) {
+                console.error('Config parse error:', err);
+                firebaseConfig = null;
             }
-        } catch (err) {
-            console.error('Config parse error:', err);
-            firebaseConfig = null;
         }
 
         // =====================================================================
@@ -474,24 +487,25 @@
         let db = null;
         let auth = null;
         let currentUser = null;
-        let isLocalMode = false;
+        let syncMode = 'local';       // 'gas-api' (GitHub->Sheets) | 'cloud' (Firestore) | 'local'
+        let gasPollTimer = null;
+        let isGasSyncing = false;
         let initPromise = null;
         let unsubSongs = null;
         let unsubSettings = null;
 
-        let allCloudSongs = [];       // Raw song docs from cloud (or in-memory fallback)
-        let songs = [];               // Today's songs, sorted by queue order
+        let allCloudSongs = [];
+        let songs = [];
         let settings = { isAccepting: true };
-        let activeDateKey = getTodayKey();
-
-        let currentMode = 'student';        // 'student' | 'admin'
-        let currentStudentPage = 'request'; // 'request' | 'queue'
-        let currentAdminTab = 'queue';      // 'queue' | 'played'
+        let activeDateKey = '';
+        let currentMode = 'student';         // 'student' | 'admin'
+        let currentStudentPage = 'request';  // 'request' | 'queue'
+        let currentAdminTab = 'queue';       // 'queue' | 'played'
         let isAdminLoggedIn = false;
         let modalConfirmAction = null;
 
         // =====================================================================
-        // HELPER UTILITIES
+        // DATE, TIME & HELPER UTILITIES
         // =====================================================================
         function getTodayKey() {
             const now = new Date();
@@ -502,51 +516,48 @@
         }
 
         function getCurrentTimeLabel() {
-            return new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น.';
+            const now = new Date();
+            return now.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น.';
         }
 
-        function escapeHtml(str) {
-            if (str === null || str === undefined) return '';
-            return String(str)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#039;');
-        }
+        function updateTime() {
+            const now = new Date();
+            const dateStr = now.toLocaleDateString('th-TH', {
+                weekday: 'short',
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric'
+            });
+            const timeStr = now.toLocaleTimeString('th-TH', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit'
+            });
+            const clockEl = document.getElementById('clock');
+            if (clockEl) {
+                clockEl.innerHTML = `${dateStr}<br>${timeStr}`;
+            }
 
-        function getSafeUrl(url) {
-            if (!url) return null;
-            try {
-                const parsed = new URL(url.trim());
-                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-                    return parsed.href;
+            // ตรวจสอบเปลี่ยนวันอัตโนมัติเมื่อข้ามเที่ยงคืน
+            const today = getTodayKey();
+            if (activeDateKey && today !== activeDateKey) {
+                activeDateKey = today;
+                settings = { isAccepting: true };
+                if (syncMode === 'gas-api') {
+                    fetchGasApiState();
+                } else {
+                    applyDailyFilterAndRender();
                 }
-            } catch (_) {
-                return null;
+                showToast('ขึ้นวันใหม่แล้ว! รีเซ็ตคิวเพลงอัตโนมัติ ☀️', 'info');
             }
-            return null;
         }
 
-        function getPlayableLink(song) {
-            const safe = getSafeUrl(song.songLink);
-            if (safe) {
-                return { url: safe, isDirect: true, label: 'เปิดลิงก์เพลง' };
-            }
-            const query = encodeURIComponent(song.songName || '');
-            return {
-                url: `https://www.youtube.com/results?search_query=${query}`,
-                isDirect: false,
-                label: 'ค้นหา YouTube'
-            };
-        }
-
-        function updateSyncBadge(status, message) {
+        function updateSyncBadge(status, text) {
             const dot = document.getElementById('sync-dot');
-            const text = document.getElementById('sync-text');
-            if (!dot || !text) return;
+            const label = document.getElementById('sync-text');
+            if (!dot || !label) return;
 
-            text.textContent = message;
+            label.textContent = text;
             if (status === 'connected') {
                 dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
             } else if (status === 'error') {
@@ -556,39 +567,351 @@
             }
         }
 
-        // Strict Firestore Public Collection Paths (Rule 1)
-        const getSongsCollection = () => collection(db, 'artifacts', appId, 'public', 'data', 'songs');
-        const getSongDoc = (id) => doc(db, 'artifacts', appId, 'public', 'data', 'songs', id);
-        const getSettingsDoc = () => doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'main');
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        function getSafeUrl(rawUrl) {
+            if (!rawUrl || !rawUrl.trim()) return '';
+            let url = rawUrl.trim();
+            if (!/^https?:\/\//i.test(url)) {
+                url = 'https://' + url;
+            }
+            try {
+                const parsed = new URL(url);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                    return parsed.href;
+                }
+            } catch (_) {
+                return '';
+            }
+            return '';
+        }
+
+        function getPlayableLink(song) {
+            const direct = getSafeUrl(song.songLink);
+            if (direct) {
+                return { url: direct, isDirect: true, label: 'เปิดลิงก์เพลง' };
+            }
+            const q = encodeURIComponent(song.songName || '');
+            return {
+                url: `https://www.youtube.com/results?search_query=${q}`,
+                isDirect: false,
+                label: 'ค้นหาใน YouTube'
+            };
+        }
+
+        // Firestore Path Helpers
+        function getSongsCollection() {
+            return collection(db, 'artifacts', appId, 'public', 'data', 'morning_songs');
+        }
+        function getSongDoc(id) {
+            return doc(db, 'artifacts', appId, 'public', 'data', 'morning_songs', id);
+        }
+        function getSettingsDoc() {
+            return doc(db, 'artifacts', appId, 'public', 'data', 'morning_settings', 'config');
+        }
 
         // =====================================================================
-        // LIVE CLOCK & AUTOMATIC DAILY ROLLOVER
+        // GITHUB PAGES <-> GOOGLE SHEETS API BRIDGE (VIA FETCH)
         // =====================================================================
-        function updateTime() {
-            const now = new Date();
-            const dateStr = now.toLocaleDateString('th-TH', {
-                year: 'numeric',
-                month: 'long',
-                day: 'numeric',
-                weekday: 'short'
-            });
-            const timeStr = now.toLocaleTimeString('th-TH', {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit'
-            });
-            const clockEl = document.getElementById('clock');
-            if (clockEl) {
-                clockEl.innerHTML = `${dateStr}<br><span class="text-base font-bold">${timeStr}</span>`;
+        function applyGasState(state) {
+            if (!state) return;
+            allCloudSongs = Array.isArray(state.songs) ? state.songs : [];
+            if (state.settings) {
+                settings = { isAccepting: state.settings.isAccepting !== false };
             }
+            updateSyncBadge('connected', 'ซิงก์ Google Sheets แล้ว (ตรงกันทุกเครื่อง)');
+            applyDailyFilterAndRender();
+        }
 
-            // ตรวจสอบการขึ้นวันใหม่ทุกวินาทีเพื่อรีเซ็ตคิวอัตโนมัติ
-            const todayKey = getTodayKey();
-            if (todayKey !== activeDateKey) {
-                activeDateKey = todayKey;
-                applyDailyFilterAndRender();
-                showToast('ขึ้นวันใหม่แล้ว! รีเซ็ตคิวเพลงเรียบร้อย ☀️', 'info');
+        async function fetchGasApiState() {
+            if (syncMode !== 'gas-api' || !GAS_API_URL || isGasSyncing || document.hidden) return;
+            isGasSyncing = true;
+            try {
+                const sep = GAS_API_URL.includes('?') ? '&' : '?';
+                const url = `${GAS_API_URL}${sep}dateKey=${encodeURIComponent(getTodayKey())}&_t=${Date.now()}`;
+                const res = await fetch(url, { method: 'GET', redirect: 'follow' });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const state = await res.json();
+                applyGasState(state);
+            } catch (err) {
+                console.error('GAS API fetch error:', err);
+                updateSyncBadge('error', 'เชื่อมต่อ Google Sheets ขัดข้อง');
+            } finally {
+                isGasSyncing = false;
             }
+        }
+
+        async function postGasApi(action, data = {}) {
+            const res = await fetch(GAS_API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ action, dateKey: getTodayKey(), ...data }),
+                redirect: 'follow'
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const state = await res.json();
+            if (state && state.error) throw new Error(state.error);
+            applyGasState(state);
+            return state;
+        }
+
+        function copyGasCode() {
+            const codeGs = `// =====================================================
+// วางโค้ดนี้ใน Google Sheets > Extensions > Apps Script (ไฟล์ Code.gs)
+// จากนั้นกด Deploy > New deployment > Web app
+// - Execute as: Me
+// - Who has access: Anyone (ทุกคน)
+// แล้วนำ URL ที่ลงท้ายด้วย /exec ไปวางในตัวแปร GAS_API_URL ในไฟล์ index.html บน GitHub
+// =====================================================
+
+function jsonOut_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doGet(e) {
+  try {
+    var dateKey = (e && e.parameter && e.parameter.dateKey) ? e.parameter.dateKey : '';
+    return jsonOut_(getAppState_(dateKey));
+  } catch (err) {
+    return jsonOut_({ error: String(err) });
+  }
+}
+
+function doPost(e) {
+  try {
+    var body = JSON.parse((e && e.postData && e.postData.contents) ? e.postData.contents : '{}');
+    var action = body.action;
+    var dateKey = String(body.dateKey || '');
+
+    if (action === 'addSong') return jsonOut_(addSong_(body.payload, dateKey));
+    if (action === 'playSongNow') return jsonOut_(playSongNow_(body.songId, dateKey));
+    if (action === 'stopCurrentSong') return jsonOut_(stopCurrentSong_(dateKey));
+    if (action === 'swapSongOrder') return jsonOut_(swapSongOrder_(body.idA, body.orderA, body.idB, body.orderB, dateKey));
+    if (action === 'requeueSong') return jsonOut_(requeueSong_(body.songId, body.newOrder, dateKey));
+    if (action === 'deleteSong') return jsonOut_(deleteSong_(body.songId, dateKey));
+    if (action === 'clearPlayedSongs') return jsonOut_(clearPlayedSongs_(dateKey));
+    if (action === 'setAccepting') return jsonOut_(setAccepting_(body.isOpen, dateKey));
+    if (action === 'resetToday') return jsonOut_(resetToday_(dateKey));
+
+    return jsonOut_(getAppState_(dateKey));
+  } catch (err) {
+    return jsonOut_({ error: String(err) });
+  }
+}
+
+function getOrCreateSheets_() {
+  var ss = SpreadsheetApp.openById('1cqUc0LQw17-mN3uBQtCQxCtnSg92RNWVD4-lGVdzd-U');
+  var songsSheet = ss.getSheetByName('Songs');
+  if (!songsSheet) {
+    songsSheet = ss.insertSheet('Songs');
+    songsSheet.appendRow(['id', 'studentId', 'songName', 'songLink', 'timestamp', 'status', 'order', 'createdAt', 'dateKey']);
+  }
+  var settingsSheet = ss.getSheetByName('Settings');
+  if (!settingsSheet) {
+    settingsSheet = ss.insertSheet('Settings');
+    settingsSheet.appendRow(['key', 'value']);
+    settingsSheet.appendRow(['isAccepting', 'true']);
+    settingsSheet.appendRow(['activeDateKey', '']);
+  }
+  return { songsSheet: songsSheet, settingsSheet: settingsSheet };
+}
+
+function getAppState_(dateKey) {
+  var sheets = getOrCreateSheets_();
+  var sData = sheets.songsSheet.getDataRange().getValues();
+  var songs = [];
+  for (var i = 1; i < sData.length; i++) {
+    var row = sData[i];
+    if (!row[0]) continue;
+    if (!dateKey || String(row[8]) === String(dateKey)) {
+      songs.push({
+        id: String(row[0]),
+        studentId: String(row[1]),
+        songName: String(row[2]),
+        songLink: String(row[3] || ''),
+        timestamp: String(row[4] || ''),
+        status: String(row[5] || 'queued'),
+        order: Number(row[6]) || 0,
+        createdAt: Number(row[7]) || 0,
+        dateKey: String(row[8])
+      });
+    }
+  }
+
+  var setData = sheets.settingsSheet.getDataRange().getValues();
+  var isAccepting = true;
+  var savedDateKey = '';
+  for (var j = 1; j < setData.length; j++) {
+    if (setData[j][0] === 'isAccepting') isAccepting = String(setData[j][1]) !== 'false';
+    if (setData[j][0] === 'activeDateKey') savedDateKey = String(setData[j][1] || '');
+  }
+  if (dateKey && savedDateKey && savedDateKey !== String(dateKey)) {
+    isAccepting = true;
+  }
+  return { songs: songs, settings: { isAccepting: isAccepting } };
+}
+
+function withLock_(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function addSong_(payload, dateKey) {
+  return withLock_(function() {
+    var sheets = getOrCreateSheets_();
+    var id = 'song-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+    sheets.songsSheet.appendRow([
+      id,
+      String(payload.studentId || ''),
+      String(payload.songName || ''),
+      String(payload.songLink || ''),
+      String(payload.timestamp || ''),
+      'queued',
+      Number(payload.order) || Date.now(),
+      Number(payload.createdAt) || Date.now(),
+      String(payload.dateKey || dateKey)
+    ]);
+    return getAppState_(dateKey);
+  });
+}
+
+function playSongNow_(songId, dateKey) {
+  return withLock_(function() {
+    var sheet = getOrCreateSheets_().songsSheet;
+    var data = sheet.getDataRange().getValues();
+    for (var i = 1; i < data.length; i++) {
+      if (String(data[i][8]) === String(dateKey)) {
+        if (String(data[i][0]) === String(songId)) {
+          sheet.getRange(i + 1, 6).setValue('playing');
+        } else if (String(data[i][5]) === 'playing') {
+          sheet.getRange(i + 1, 6).setValue('played');
+        }
+      }
+    }
+    return getAppState_(dateKey);
+  });
+}
+
+function stopCurrentSong_(dateKey) {
+  return withLock_(function() {
+    var sheet = getOrCreateSheets_().songsSheet;
+    var data = sheet.getDataRange().getValues();
+    for (var i = 1; i < data.length; i++) {
+      if (String(data[i][8]) === String(dateKey) && String(data[i][5]) === 'playing') {
+        sheet.getRange(i + 1, 6).setValue('played');
+      }
+    }
+    return getAppState_(dateKey);
+  });
+}
+
+function swapSongOrder_(idA, orderA, idB, orderB, dateKey) {
+  return withLock_(function() {
+    var sheet = getOrCreateSheets_().songsSheet;
+    var data = sheet.getDataRange().getValues();
+    for (var i = 1; i < data.length; i++) {
+      if (String(data[i][0]) === String(idA)) sheet.getRange(i + 1, 7).setValue(Number(orderA));
+      if (String(data[i][0]) === String(idB)) sheet.getRange(i + 1, 7).setValue(Number(orderB));
+    }
+    return getAppState_(dateKey);
+  });
+}
+
+function requeueSong_(songId, newOrder, dateKey) {
+  return withLock_(function() {
+    var sheet = getOrCreateSheets_().songsSheet;
+    var data = sheet.getDataRange().getValues();
+    for (var i = 1; i < data.length; i++) {
+      if (String(data[i][0]) === String(songId)) {
+        sheet.getRange(i + 1, 6).setValue('queued');
+        sheet.getRange(i + 1, 7).setValue(Number(newOrder));
+      }
+    }
+    return getAppState_(dateKey);
+  });
+}
+
+function deleteSong_(songId, dateKey) {
+  return withLock_(function() {
+    var sheet = getOrCreateSheets_().songsSheet;
+    var data = sheet.getDataRange().getValues();
+    for (var i = data.length - 1; i >= 1; i--) {
+      if (String(data[i][0]) === String(songId)) {
+        sheet.deleteRow(i + 1);
+      }
+    }
+    return getAppState_(dateKey);
+  });
+}
+
+function clearPlayedSongs_(dateKey) {
+  return withLock_(function() {
+    var sheet = getOrCreateSheets_().songsSheet;
+    var data = sheet.getDataRange().getValues();
+    for (var i = data.length - 1; i >= 1; i--) {
+      if (String(data[i][8]) === String(dateKey) && String(data[i][5]) === 'played') {
+        sheet.deleteRow(i + 1);
+      }
+    }
+    return getAppState_(dateKey);
+  });
+}
+
+function setAccepting_(isOpen, dateKey) {
+  return withLock_(function() {
+    var sheet = getOrCreateSheets_().settingsSheet;
+    sheet.getRange(2, 1, 2, 2).setValues([
+      ['isAccepting', isOpen ? 'true' : 'false'],
+      ['activeDateKey', String(dateKey)]
+    ]);
+    return getAppState_(dateKey);
+  });
+}
+
+function resetToday_(dateKey) {
+  return withLock_(function() {
+    var sheets = getOrCreateSheets_();
+    var data = sheets.songsSheet.getDataRange().getValues();
+    for (var i = data.length - 1; i >= 1; i--) {
+      if (String(data[i][8]) === String(dateKey)) {
+        sheets.songsSheet.deleteRow(i + 1);
+      }
+    }
+    sheets.settingsSheet.getRange(2, 1, 2, 2).setValues([
+      ['isAccepting', 'true'],
+      ['activeDateKey', String(dateKey)]
+    ]);
+    return getAppState_(dateKey);
+  });
+}`;
+
+            const ta = document.createElement('textarea');
+            ta.value = codeGs;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            try {
+                document.execCommand('copy');
+                showToast('คัดลอก Code.gs (สำหรับ GitHub) แล้ว! 📋', 'success');
+            } catch (err) {
+                showToast('ไม่สามารถคัดลอกอัตโนมัติได้', 'error');
+            }
+            document.body.removeChild(ta);
         }
 
         // =====================================================================
@@ -597,50 +920,65 @@
         async function initCloudSync() {
             activeDateKey = getTodayKey();
 
-            // หากเปิดไฟล์แบบอิสระโดยไม่มีค่าฐานข้อมูลกลาง ให้เข้าโหมดใช้งานในเครื่องได้ทันที
-            if (!firebaseConfig || !firebaseConfig.apiKey) {
-                isLocalMode = true;
-                updateSyncBadge('connected', 'พร้อมใช้งาน (โหมดในเครื่อง)');
-                applyDailyFilterAndRender();
+            // 1) หากใส่ GAS_API_URL ไว้ -> เชื่อม Google Sheets ผ่าน API (ใช้กับ GitHub Pages ได้ทันที)
+            if (GAS_API_URL && GAS_API_URL.trim().startsWith('http')) {
+                syncMode = 'gas-api';
+                updateSyncBadge('loading', 'กำลังเชื่อม Google Sheets...');
+                await fetchGasApiState();
+                if (gasPollTimer) clearInterval(gasPollTimer);
+                gasPollTimer = setInterval(fetchGasApiState, 4000);
+                document.addEventListener('visibilitychange', () => {
+                    if (!document.hidden) fetchGasApiState();
+                });
                 return;
             }
 
-            try {
-                const app = initializeApp(firebaseConfig);
-                db = getFirestore(app);
-                auth = getAuth(app);
+            // 2) หากมี Firebase Config (ทั้งจากหน้า Preview หรือใส่ CUSTOM_FIREBASE_CONFIG เอง)
+            if (firebaseConfig && firebaseConfig.apiKey) {
+                try {
+                    syncMode = 'cloud';
+                    const app = initializeApp(firebaseConfig);
+                    db = getFirestore(app);
+                    auth = getAuth(app);
 
-                // Rule 3: Auth BEFORE any Firestore query (Custom token priority -> Anonymous fallback)
-                let userCred = null;
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    try {
-                        userCred = await signInWithCustomToken(auth, __initial_auth_token);
-                    } catch (tokenErr) {
-                        console.warn('Custom token failed, falling back to anonymous:', tokenErr);
+                    let userCred = null;
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        try {
+                            userCred = await signInWithCustomToken(auth, __initial_auth_token);
+                        } catch (tokenErr) {
+                            console.warn('Custom token failed, falling back to anonymous:', tokenErr);
+                            userCred = await signInAnonymously(auth);
+                        }
+                    } else {
                         userCred = await signInAnonymously(auth);
                     }
-                } else {
-                    userCred = await signInAnonymously(auth);
-                }
 
-                currentUser = (userCred && userCred.user) || auth.currentUser;
-                if (currentUser) {
-                    startRealtimeListeners();
-                }
-
-                onAuthStateChanged(auth, (user) => {
-                    const hadUser = Boolean(currentUser);
-                    currentUser = user;
-                    if (user && !hadUser) {
+                    currentUser = (userCred && userCred.user) || auth.currentUser;
+                    if (currentUser) {
                         startRealtimeListeners();
                     }
-                });
-            } catch (err) {
-                console.error('Cloud init failed:', err);
-                isLocalMode = true;
-                updateSyncBadge('error', 'เชื่อมต่อคลาวด์ไม่ได้ (ใช้งานโหมดในเครื่อง)');
-                applyDailyFilterAndRender();
+
+                    onAuthStateChanged(auth, (user) => {
+                        const hadUser = Boolean(currentUser);
+                        currentUser = user;
+                        if (user && !hadUser) {
+                            startRealtimeListeners();
+                        }
+                    });
+                    return;
+                } catch (err) {
+                    console.error('Cloud init failed:', err);
+                    syncMode = 'local';
+                    updateSyncBadge('error', 'เชื่อมต่อฐานข้อมูลไม่ได้ (ใช้งานโหมดในเครื่อง)');
+                    applyDailyFilterAndRender();
+                    return;
+                }
             }
+
+            // 3) ยังไม่ได้ใส่ลิงก์ API หรือ Firebase Config
+            syncMode = 'local';
+            updateSyncBadge('loading', 'โหมดในเครื่อง (ใส่ GAS_API_URL ในโค้ดเพื่อซิงก์ทุกเครื่อง)');
+            applyDailyFilterAndRender();
         }
 
         function startRealtimeListeners() {
@@ -649,7 +987,6 @@
             if (unsubSongs) unsubSongs();
             if (unsubSettings) unsubSettings();
 
-            // Rule 2: Simple collection query (filter & sort in JS memory)
             unsubSongs = onSnapshot(
                 getSongsCollection(),
                 (snapshot) => {
@@ -671,7 +1008,6 @@
                 (snap) => {
                     if (snap.exists()) {
                         const data = snap.data();
-                        // หากตั้งค่าที่บันทึกไว้เป็นของวันก่อนหน้า ให้เปิดรับคำขออัตโนมัติในวันใหม่
                         if (data.activeDateKey && data.activeDateKey !== getTodayKey()) {
                             settings = { isAccepting: true };
                         } else {
@@ -802,7 +1138,17 @@
         // =====================================================================
         async function toggleRequestsOpen(isOpen) {
             if (initPromise) await initPromise;
-            if (isLocalMode) {
+            if (syncMode === 'gas-api') {
+                try {
+                    await postGasApi('setAccepting', { isOpen });
+                    showToast(isOpen ? 'เปิดรับคำขอเพลงแล้วทุกเครื่อง ☀️' : 'ปิดรับคำขอเพลงชั่วคราวแล้ว 🔒', isOpen ? 'success' : 'info');
+                } catch (err) {
+                    console.error(err);
+                    showToast('อัปเดตสถานะไม่สำเร็จ กรุณาลองใหม่', 'error');
+                }
+                return;
+            }
+            if (syncMode === 'local') {
                 settings.isAccepting = isOpen;
                 renderFormState();
                 showToast(isOpen ? 'เปิดรับคำขอเพลงแล้ว ☀️' : 'ปิดรับคำขอเพลงชั่วคราวแล้ว 🔒', isOpen ? 'success' : 'info');
@@ -827,13 +1173,23 @@
             const target = songs.find(s => s.id === songId);
             if (!target) return;
 
-            // เปิดแท็บเพลงทันทีในจังหวะคลิกเพื่อไม่ให้เบราว์เซอร์บล็อก popup
             if (openExternalLink) {
                 const linkInfo = getPlayableLink(target);
                 window.open(linkInfo.url, '_blank', 'noopener,noreferrer');
             }
 
-            if (isLocalMode) {
+            if (syncMode === 'gas-api') {
+                try {
+                    await postGasApi('playSongNow', { songId });
+                    showToast(`กำลังเปิดเพลง: ${target.songName} 🎵`, 'success');
+                } catch (err) {
+                    console.error(err);
+                    showToast('ไม่สามารถเปลี่ยนเพลงได้ กรุณาลองใหม่', 'error');
+                }
+                return;
+            }
+
+            if (syncMode === 'local') {
                 allCloudSongs.forEach(s => {
                     if (s.status === 'playing') s.status = 'played';
                 });
@@ -873,7 +1229,17 @@
                 showToast('ยังไม่มีเพลงที่กำลังเปิดอยู่', 'info');
                 return;
             }
-            if (isLocalMode) {
+            if (syncMode === 'gas-api') {
+                try {
+                    await postGasApi('stopCurrentSong');
+                    showToast(`เปิดจบเพลง "${current.songName}" แล้ว ✅`, 'info');
+                } catch (err) {
+                    console.error(err);
+                    showToast('เกิดข้อผิดพลาด กรุณาลองใหม่', 'error');
+                }
+                return;
+            }
+            if (syncMode === 'local') {
                 current.status = 'played';
                 applyDailyFilterAndRender();
                 showToast(`เปิดจบเพลง "${current.songName}" แล้ว ✅`, 'info');
@@ -907,7 +1273,22 @@
                 orderB = orderA + (direction > 0 ? 1 : -1);
             }
 
-            if (isLocalMode) {
+            if (syncMode === 'gas-api') {
+                try {
+                    await postGasApi('swapSongOrder', {
+                        idA: songA.id,
+                        orderA: orderB,
+                        idB: songB.id,
+                        orderB: orderA
+                    });
+                } catch (err) {
+                    console.error(err);
+                    showToast('สลับลำดับคิวไม่สำเร็จ', 'error');
+                }
+                return;
+            }
+
+            if (syncMode === 'local') {
                 songA.order = orderB;
                 songB.order = orderA;
                 applyDailyFilterAndRender();
@@ -928,7 +1309,17 @@
 
         async function requeueSong(songId) {
             if (initPromise) await initPromise;
-            if (isLocalMode) {
+            if (syncMode === 'gas-api') {
+                try {
+                    await postGasApi('requeueSong', { songId, newOrder: Date.now() });
+                    showToast('นำเพลงกลับเข้าคิวเรียบร้อย 🔁', 'info');
+                } catch (err) {
+                    console.error(err);
+                    showToast('เกิดข้อผิดพลาด กรุณาลองใหม่', 'error');
+                }
+                return;
+            }
+            if (syncMode === 'local') {
                 const target = allCloudSongs.find(s => s.id === songId);
                 if (target) {
                     target.status = 'queued';
@@ -982,7 +1373,17 @@
                 desc: `ต้องการลบ "${song.songName}" ใช่หรือไม่?`,
                 confirmText: 'ลบเพลง',
                 onConfirm: async () => {
-                    if (isLocalMode) {
+                    if (syncMode === 'gas-api') {
+                        try {
+                            await postGasApi('deleteSong', { songId });
+                            showToast('ลบเพลงออกจากคิวแล้ว', 'info');
+                        } catch (err) {
+                            console.error(err);
+                            showToast('ลบเพลงไม่สำเร็จ', 'error');
+                        }
+                        return;
+                    }
+                    if (syncMode === 'local') {
                         allCloudSongs = allCloudSongs.filter(s => s.id !== songId);
                         applyDailyFilterAndRender();
                         showToast('ลบเพลงออกจากคิวแล้ว', 'info');
@@ -1012,7 +1413,17 @@
                 desc: `จะลบรายการเพลงที่เปิดไปแล้วทั้งหมด ${played.length} เพลงออกจากทุกเครื่อง`,
                 confirmText: 'ล้างรายการ',
                 onConfirm: async () => {
-                    if (isLocalMode) {
+                    if (syncMode === 'gas-api') {
+                        try {
+                            await postGasApi('clearPlayedSongs');
+                            showToast('ล้างเพลงที่เปิดไปแล้วเรียบร้อย 🧹', 'success');
+                        } catch (err) {
+                            console.error(err);
+                            showToast('ล้างรายการไม่สำเร็จ', 'error');
+                        }
+                        return;
+                    }
+                    if (syncMode === 'local') {
                         allCloudSongs = allCloudSongs.filter(s => s.status !== 'played');
                         applyDailyFilterAndRender();
                         showToast('ล้างเพลงที่เปิดไปแล้วเรียบร้อย 🧹', 'success');
@@ -1037,7 +1448,17 @@
                 desc: 'เพลงที่กำลังเล่น คิวรอเปิด และประวัติของวันนี้จะถูกล้างออกทั้งหมดในทุกเครื่อง',
                 confirmText: 'รีเซ็ตทั้งหมด',
                 onConfirm: async () => {
-                    if (isLocalMode) {
+                    if (syncMode === 'gas-api') {
+                        try {
+                            await postGasApi('resetToday');
+                            showToast('รีเซ็ตคิวเพลงวันนี้เรียบร้อยแล้ว 🔄', 'success');
+                        } catch (err) {
+                            console.error(err);
+                            showToast('รีเซ็ตไม่สำเร็จ', 'error');
+                        }
+                        return;
+                    }
+                    if (syncMode === 'local') {
                         allCloudSongs = [];
                         settings.isAccepting = true;
                         applyDailyFilterAndRender();
@@ -1424,7 +1845,9 @@
                     dateKey: getTodayKey()
                 };
 
-                if (isLocalMode) {
+                if (syncMode === 'gas-api') {
+                    await postGasApi('addSong', { payload });
+                } else if (syncMode === 'local') {
                     allCloudSongs.push({ id: 'local-' + nowMs, ...payload });
                     applyDailyFilterAndRender();
                 } else {
@@ -1511,7 +1934,8 @@
             openDeleteModal,
             openClearPlayedModal,
             openResetDayModal,
-            closeConfirmModal
+            closeConfirmModal,
+            copyGasCode
         });
 
         // =====================================================================
