@@ -456,7 +456,7 @@
         // CONFIGURATION (ตั้งค่าสำหรับเว็บที่โฮสต์บน GitHub Pages)
         // =====================================================================
         // รหัสผ่าน PIN สำหรับสภานักเรียนเข้าหลังบ้านดีเจ (แก้ไขได้ตามต้องการ)
-        const ADMIN_PIN = '1234';
+        const ADMIN_PIN = '2569';
 
         // ⭐ วิธีที่ 1 (แนะนำ - ง่ายและฟรี): วาง URL ของ Google Apps Script Web App (ลงท้ายด้วย /exec)
         // เมื่อวางลิงก์แล้ว push ขึ้น GitHub ทุกเครื่องจะซิงก์ข้อมูลผ่าน Google Sheets ตรงกันทันที!
@@ -626,7 +626,7 @@
             if (state.settings) {
                 settings = { isAccepting: state.settings.isAccepting !== false };
             }
-            updateSyncBadge('connected', 'ซิงก์ Google Sheets แล้ว (ตรงกันทุกเครื่อง)');
+            updateSyncBadge('connected', 'พร้อมใช้งาน');
             applyDailyFilterAndRender();
         }
 
