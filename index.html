@@ -642,7 +642,7 @@
                 applyGasState(state);
             } catch (err) {
                 console.error('GAS API fetch error:', err);
-                updateSyncBadge('error', 'เชื่อมต่อ Google Sheets ขัดข้อง');
+                updateSyncBadge('error', 'เชื่อมต่อขัดข้อง');
             } finally {
                 isGasSyncing = false;
             }
@@ -923,7 +923,7 @@ function resetToday_(dateKey) {
             // 1) หากใส่ GAS_API_URL ไว้ -> เชื่อม Google Sheets ผ่าน API (ใช้กับ GitHub Pages ได้ทันที)
             if (GAS_API_URL && GAS_API_URL.trim().startsWith('http')) {
                 syncMode = 'gas-api';
-                updateSyncBadge('loading', 'กำลังเชื่อม Google Sheets...');
+                updateSyncBadge('loading', 'กำลังเชื่อมต่อ...');
                 await fetchGasApiState();
                 if (gasPollTimer) clearInterval(gasPollTimer);
                 gasPollTimer = setInterval(fetchGasApiState, 4000);
@@ -994,7 +994,7 @@ function resetToday_(dateKey) {
                         id: d.id,
                         ...d.data()
                     }));
-                    updateSyncBadge('connected', 'อัปเดตสดตรงกันทุกเครื่อง');
+                    updateSyncBadge('connected', 'อัปเดตสด');
                     applyDailyFilterAndRender();
                 },
                 (err) => {
