@@ -424,132 +424,41 @@
         // รหัสผ่าน PIN สำหรับเข้าหน้าหลังบ้านสภานักเรียน (เปลี่ยนตัวเลขตรงนี้ได้เลยครับ)
         const ADMIN_PIN = '1234';
 
-        // Environment Config
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'phiman-morning-sound';
-        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        // Environment Config (รองรับทั้งรูปแบบ JSON string และ Object)
+        const appId = typeof __app_id !== 'undefined' && __app_id ? __app_id : 'phiman-morning-sound';
+        let firebaseConfig = null;
+        try {
+            if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+                firebaseConfig = typeof __firebase_config === 'string'
+                    ? JSON.parse(__firebase_config)
+                    : __firebase_config;
+            }
+        } catch (e) {
+            console.error('Invalid cloud config:', e);
+            firebaseConfig = null;
+        }
 
         // Cloud References
         let db = null;
         let auth = null;
         let currentUser = null;
+        let isLocalMode = false;
+        let authInitPromise = null;
         let unsubscribeSongs = null;
         let unsubscribeSettings = null;
 
         // App State (Synced across all devices)
         let allCloudSongs = [];
         let songs = []; // Filtered for today & sorted by order
-        let settings = { isAccepting: true, activeDateKey: '' };
-        let currentMode = 'student';        // 'student' | 'admin'
-        let currentStudentPage = 'request'; // 'request' (หน้า 1) | 'queue' (หน้า 2)
-        let currentAdminTab = 'queue';      // 'queue' | 'played'
-        let pendingModalAction = null;
-        let isAdminAuthenticated = false;
-        let activeDateKey = '';
-
-        // ==================== UTILITIES ====================
-        function getTodayKey() {
-            const now = new Date();
-            const y = now.getFullYear();
-            const m = String(now.getMonth() + 1).padStart(2, '0');
-            const d = String(now.getDate()).padStart(2, '0');
-            return `${y}-${m}-${d}`;
-        }
-
-        function escapeHtml(str) {
-            if (!str) return '';
-            return String(str)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
-        }
-
-        function getSafeUrl(url) {
-            if (!url) return '';
-            try {
-                const parsed = new URL(url);
-                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-                    return parsed.href;
-                }
-            } catch (_) {
-                return '';
-            }
-            return '';
-        }
-
-        function getPlayableLink(song) {
-            const safe = getSafeUrl(song.songLink);
-            if (safe) {
-                return { url: safe, isDirect: true };
-            }
-            const query = encodeURIComponent(song.songName || '');
-            return {
-                url: `https://www.youtube.com/results?search_query=${query}`,
-                isDirect: false
-            };
-        }
-
-        function getCurrentTimeLabel() {
-            const now = new Date();
-            return now.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น.';
-        }
-
-        function updateSyncBadge(state, message) {
-            const dot = document.getElementById('sync-dot');
-            const text = document.getElementById('sync-text');
-            if (!dot || !text) return;
-
-            if (state === 'connected') {
-                dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
-                text.textContent = message || 'ซิงก์ข้อมูลเรียลไทม์ทุกเครื่องแล้ว';
-            } else if (state === 'error') {
-                dot.className = 'w-2 h-2 rounded-full bg-red-500';
-                text.textContent = message || 'เชื่อมต่อขัดข้อง กำลังลองใหม่...';
-            } else {
-                dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
-                text.textContent = message || 'กำลังเชื่อมต่อข้อมูลแบบเรียลไทม์...';
-            }
-        }
-
-        function updateTime() {
-            const now = new Date();
-            const dateOptions = { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' };
-            const timeString = now.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-            const dateString = now.toLocaleDateString('th-TH', dateOptions);
-            const clockEl = document.getElementById('clock');
-            if (clockEl) {
-                clockEl.innerHTML = `${dateString}<br><span class="text-base font-bold">${timeString}</span>`;
-            }
-
-            // ตรวจสอบการขึ้นวันใหม่แบบอัตโนมัติ
-            const today = getTodayKey();
-            if (activeDateKey && activeDateKey !== today) {
-                activeDateKey = today;
-                applyDailyFilterAndRender();
-                showToast('ขึ้นวันใหม่แล้ว! รีเซ็ตคิวเพลงประจำวันเรียบร้อย ☀️', 'info');
-            }
-        }
-
-        // ==================== CLOUD SYNC INITIALIZATION ====================
-        function getSongsCollection() {
-            return collection(db, 'artifacts', appId, 'public', 'data', 'songs');
-        }
-
-        function getSongDoc(songId) {
-            return doc(db, 'artifacts', appId, 'public', 'data', 'songs', songId);
-        }
-
-        function getSettingsDoc() {
-            return doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'main');
-        }
-
+// ... existing code ... -->
         async function initCloudSync() {
             activeDateKey = getTodayKey();
 
-            if (!firebaseConfig) {
-                updateSyncBadge('error', 'ไม่พบการตั้งค่าระบบซิงก์');
-                renderAll();
+            // หากเปิดไฟล์แบบอิสระโดยไม่มีการตั้งค่าฐานข้อมูลกลาง ให้สลับเข้าโหมดใช้งานในเครื่องได้ทันทีไม่ค้าง
+            if (!firebaseConfig || !firebaseConfig.apiKey) {
+                isLocalMode = true;
+                updateSyncBadge('connected', 'พร้อมใช้งาน (โหมดในเครื่อง)');
+                applyDailyFilterAndRender();
                 return;
             }
 
@@ -558,208 +467,51 @@
                 db = getFirestore(app);
                 auth = getAuth(app);
 
-                // Authenticate first before any database listeners or queries
+                // ยืนยันตัวตนก่อนเริ่มดึงข้อมูล และมีระบบ fallback หาก custom token ใช้งานไม่ได้
+                let userCred = null;
                 if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(auth, __initial_auth_token);
+                    try {
+                        userCred = await signInWithCustomToken(auth, __initial_auth_token);
+                    } catch (tokenErr) {
+                        console.warn('Custom token failed, falling back to anonymous sign-in:', tokenErr);
+                        userCred = await signInAnonymously(auth);
+                    }
                 } else {
-                    await signInAnonymously(auth);
+                    userCred = await signInAnonymously(auth);
+                }
+
+                currentUser = (userCred && userCred.user) || auth.currentUser;
+                if (currentUser) {
+                    startRealtimeListeners();
                 }
 
                 onAuthStateChanged(auth, (user) => {
+                    const hadUser = Boolean(currentUser);
                     currentUser = user;
-                    if (user) {
+                    if (user && !hadUser) {
                         startRealtimeListeners();
                     }
                 });
             } catch (err) {
                 console.error('Cloud init error:', err);
-                updateSyncBadge('error', 'ไม่สามารถเชื่อมต่อระบบซิงก์ได้');
+                // หากเชื่อมต่อคลาวด์ไม่สำเร็จ ให้สลับเป็นโหมดในเครื่องเพื่อให้ส่งเพลงได้ไม่ติดขัด
+                isLocalMode = true;
+                updateSyncBadge('error', 'เชื่อมต่อคลาวด์ไม่ได้ (สลับเป็นโหมดในเครื่อง)');
+                applyDailyFilterAndRender();
             }
         }
 
         function startRealtimeListeners() {
-            if (!currentUser || !db) return;
-
-            // Clean up any existing listeners
-            if (unsubscribeSongs) unsubscribeSongs();
-            if (unsubscribeSettings) unsubscribeSettings();
-
-            // 1. Real-time Songs Listener (No complex queries; filter & sort in JS memory)
-            unsubscribeSongs = onSnapshot(
-                getSongsCollection(),
-                (snapshot) => {
-                    allCloudSongs = snapshot.docs.map(d => ({
-                        id: d.id,
-                        ...d.data()
-                    }));
-                    updateSyncBadge('connected', 'ซิงก์ข้อมูลเรียลไทม์ทุกเครื่องแล้ว');
-                    applyDailyFilterAndRender();
-                },
-                (error) => {
-                    console.error('Songs listener error:', error);
-                    updateSyncBadge('error', 'โหลดคิวเพลงไม่สำเร็จ');
-                }
-            );
-
-            // 2. Real-time Settings Listener
-            unsubscribeSettings = onSnapshot(
-                getSettingsDoc(),
-                (docSnap) => {
-                    const today = getTodayKey();
-                    if (docSnap.exists()) {
-                        const data = docSnap.data();
-                        // If stored settings are from a previous day, treat requests as open for the new day
-                        if (data.activeDateKey && data.activeDateKey !== today) {
-                            settings = { isAccepting: true, activeDateKey: today };
-                            setDoc(getSettingsDoc(), {
-                                isAccepting: true,
-                                activeDateKey: today,
-                                updatedAt: Date.now()
-                            }, { merge: true }).catch(() => {});
-                        } else {
-                            settings = {
-                                isAccepting: data.isAccepting !== false,
-                                activeDateKey: data.activeDateKey || today
-                            };
-                        }
-                    } else {
-                        settings = { isAccepting: true, activeDateKey: today };
-                    }
-                    renderFormState();
-                },
-                (error) => {
-                    console.error('Settings listener error:', error);
-                }
-            );
-        }
-
-        function applyDailyFilterAndRender() {
-            const today = getTodayKey();
-            activeDateKey = today;
-
-            // Filter songs belonging to today only (auto daily reset across all devices)
-            songs = allCloudSongs
-                .filter(s => !s.dateKey || s.dateKey === today)
-                .sort((a, b) => (a.order || a.createdAt || 0) - (b.order || b.createdAt || 0));
-
-            renderAll();
-        }
-
-        // ==================== PAGE & MODE NAVIGATION ====================
-        function switchStudentPage(page) {
-            currentStudentPage = page;
-            const pageRequest = document.getElementById('student-page-request');
-            const pageQueue = document.getElementById('student-page-queue');
-            const btnRequest = document.getElementById('btn-page-request');
-            const btnQueue = document.getElementById('btn-page-queue');
-            const queueBadge = document.getElementById('tab-page-queue-badge');
-
-            if (page === 'request') {
-                pageRequest.classList.remove('hidden');
-                pageQueue.classList.add('hidden');
-                btnRequest.className = 'py-2.5 px-3 rounded-lg text-sm font-bold transition-all bg-phiman-red text-white shadow-sm flex items-center justify-center gap-1.5';
-                btnQueue.className = 'py-2.5 px-3 rounded-lg text-sm font-bold transition-all text-gray-600 hover:text-phiman-red flex items-center justify-center gap-1.5';
-                queueBadge.className = 'text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-red-100 text-phiman-red leading-none';
-            } else {
-                pageRequest.classList.add('hidden');
-                pageQueue.classList.remove('hidden');
-                btnQueue.className = 'py-2.5 px-3 rounded-lg text-sm font-bold transition-all bg-phiman-red text-white shadow-sm flex items-center justify-center gap-1.5';
-                btnRequest.className = 'py-2.5 px-3 rounded-lg text-sm font-bold transition-all text-gray-600 hover:text-phiman-red flex items-center justify-center gap-1.5';
-                queueBadge.className = 'text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-white text-phiman-red leading-none';
-            }
-        }
-
-        function handleAdminEntry() {
-            if (isAdminAuthenticated) {
-                switchMode('admin');
-                return;
-            }
-            openPinModal();
-        }
-
-        function openPinModal() {
-            const modal = document.getElementById('pin-modal');
-            const input = document.getElementById('admin-pin-input');
-            const errMsg = document.getElementById('pin-error-msg');
-            errMsg.classList.add('hidden');
-            input.value = '';
-            modal.classList.remove('hidden');
-            modal.classList.add('flex');
-            setTimeout(() => input.focus(), 100);
-        }
-
-        function closePinModal() {
-            const modal = document.getElementById('pin-modal');
-            modal.classList.add('hidden');
-            modal.classList.remove('flex');
-        }
-
-        function logoutAdmin() {
-            isAdminAuthenticated = false;
-            document.getElementById('admin-session-bar').classList.add('hidden');
-            switchMode('student');
-            showToast('ออกจากระบบหลังบ้านแล้ว 🔒', 'info');
-        }
-
-        function switchMode(mode) {
-            if (mode === 'admin' && !isAdminAuthenticated) {
-                openPinModal();
-                return;
-            }
-
-            currentMode = mode;
-            const studentView = document.getElementById('student-view');
-            const adminView = document.getElementById('admin-view');
-            const tabStudent = document.getElementById('tab-student');
-            const tabAdmin = document.getElementById('tab-admin');
-            const mainCard = document.getElementById('main-card');
-            const adminBar = document.getElementById('admin-session-bar');
-
-            if (isAdminAuthenticated) {
-                adminBar.classList.remove('hidden');
-            } else {
-                adminBar.classList.add('hidden');
-            }
-
-            if (mode === 'student') {
-                studentView.classList.remove('hidden');
-                adminView.classList.add('hidden');
-                tabStudent.className = 'flex-1 py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all bg-phiman-red text-white shadow-sm flex items-center justify-center gap-1.5';
-                tabAdmin.className = 'flex-1 py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all text-gray-500 hover:text-phiman-red flex items-center justify-center gap-1.5';
-                mainCard.classList.remove('max-w-xl');
-                mainCard.classList.add('max-w-md');
-                adminBar.classList.remove('max-w-xl');
-                adminBar.classList.add('max-w-md');
-            } else {
-                studentView.classList.add('hidden');
-                adminView.classList.remove('hidden');
-                tabAdmin.className = 'flex-1 py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all bg-phiman-red text-white shadow-sm flex items-center justify-center gap-1.5';
-                tabStudent.className = 'flex-1 py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all text-gray-500 hover:text-phiman-red flex items-center justify-center gap-1.5';
-                mainCard.classList.remove('max-w-md');
-                mainCard.classList.add('max-w-xl');
-                adminBar.classList.remove('max-w-md');
-                adminBar.classList.add('max-w-xl');
-            }
-            renderAll();
-        }
-
-        function setAdminTab(tab) {
-            currentAdminTab = tab;
-            const tabQueue = document.getElementById('admin-tab-queue');
-            const tabPlayed = document.getElementById('admin-tab-played');
-
-            if (tab === 'queue') {
-                tabQueue.className = 'flex-1 py-2 px-3 rounded-xl text-xs font-bold bg-gray-800 text-white transition';
-                tabPlayed.className = 'flex-1 py-2 px-3 rounded-xl text-xs font-bold bg-gray-100 text-gray-600 hover:bg-gray-200 transition';
-            } else {
-                tabPlayed.className = 'flex-1 py-2 px-3 rounded-xl text-xs font-bold bg-gray-800 text-white transition';
-                tabQueue.className = 'flex-1 py-2 px-3 rounded-xl text-xs font-bold bg-gray-100 text-gray-600 hover:bg-gray-200 transition';
-            }
-            renderAdminList();
-        }
-
+// ... existing code ... -->
         // ==================== CLOUD WRITE ACTIONS ====================
         async function toggleRequestsOpen(isOpen) {
+            if (authInitPromise) await authInitPromise;
+            if (isLocalMode) {
+                settings.isAccepting = isOpen;
+                renderFormState();
+                showToast(isOpen ? 'เปิดรับคำขอเพลงแล้ว ☀️' : 'ปิดรับคำขอเพลงชั่วคราวแล้ว 🔒', isOpen ? 'success' : 'info');
+                return;
+            }
             if (!currentUser || !db) return;
             try {
                 await setDoc(getSettingsDoc(), {
@@ -775,7 +527,7 @@
         }
 
         async function playSongNow(songId, openExternalLink = false) {
-            if (!currentUser || !db) return;
+            if (authInitPromise) await authInitPromise;
             const target = songs.find(s => s.id === songId);
             if (!target) return;
 
@@ -785,6 +537,17 @@
                 window.open(linkInfo.url, '_blank', 'noopener,noreferrer');
             }
 
+            if (isLocalMode) {
+                allCloudSongs.forEach(s => {
+                    if (s.status === 'playing') s.status = 'played';
+                });
+                target.status = 'playing';
+                applyDailyFilterAndRender();
+                showToast(`กำลังเปิดเพลง: ${target.songName} 🎵`, 'success');
+                return;
+            }
+
+            if (!currentUser || !db) return;
             try {
                 // Mark any currently playing song as played
                 const playingSongs = songs.filter(s => s.status === 'playing' && s.id !== songId);
@@ -811,12 +574,19 @@
         }
 
         async function stopCurrentSong() {
-            if (!currentUser || !db) return;
+            if (authInitPromise) await authInitPromise;
             const current = songs.find(s => s.status === 'playing');
             if (!current) {
                 showToast('ยังไม่มีเพลงที่กำลังเปิดอยู่', 'info');
                 return;
             }
+            if (isLocalMode) {
+                current.status = 'played';
+                applyDailyFilterAndRender();
+                showToast(`เปิดจบเพลง "${current.songName}" แล้ว ✅`, 'info');
+                return;
+            }
+            if (!currentUser || !db) return;
             try {
                 await updateDoc(getSongDoc(current.id), { status: 'played' });
                 showToast(`เปิดจบเพลง "${current.songName}" แล้ว ✅`, 'info');
@@ -827,7 +597,7 @@
         }
 
         async function moveQueuedSong(songId, direction) {
-            if (!currentUser || !db) return;
+            if (authInitPromise) await authInitPromise;
             const queued = songs.filter(s => s.status === 'queued');
             const pos = queued.findIndex(s => s.id === songId);
             if (pos === -1) return;
@@ -838,13 +608,21 @@
             const songA = queued[pos];
             const songB = queued[targetPos];
 
-            // Swap order values in Firestore
+            // Swap order values
             const orderA = songA.order || songA.createdAt || pos;
             let orderB = songB.order || songB.createdAt || targetPos;
             if (orderA === orderB) {
                 orderB = orderA + (direction > 0 ? 1 : -1);
             }
 
+            if (isLocalMode) {
+                songA.order = orderB;
+                songB.order = orderA;
+                applyDailyFilterAndRender();
+                return;
+            }
+
+            if (!currentUser || !db) return;
             try {
                 await Promise.all([
                     updateDoc(getSongDoc(songA.id), { order: orderB }),
@@ -857,6 +635,17 @@
         }
 
         async function requeueSong(songId) {
+            if (authInitPromise) await authInitPromise;
+            if (isLocalMode) {
+                const target = allCloudSongs.find(s => s.id === songId);
+                if (target) {
+                    target.status = 'queued';
+                    target.order = Date.now();
+                    applyDailyFilterAndRender();
+                    showToast('นำเพลงกลับเข้าคิวเรียบร้อย 🔁', 'info');
+                }
+                return;
+            }
             if (!currentUser || !db) return;
             try {
                 await updateDoc(getSongDoc(songId), {
@@ -871,34 +660,14 @@
         }
 
         // ==================== MODALS (DELETE / CLEAR / RESET) ====================
-        function openConfirmModal({ icon, title, desc, confirmText, onConfirm }) {
-            document.getElementById('modal-icon').textContent = icon || '🗑️';
-            document.getElementById('modal-title').textContent = title;
-            document.getElementById('modal-desc').textContent = desc;
-            document.getElementById('modal-confirm-btn').textContent = confirmText || 'ยืนยัน';
-            pendingModalAction = onConfirm;
-
-            const modal = document.getElementById('confirm-modal');
-            modal.classList.remove('hidden');
-            modal.classList.add('flex');
-        }
-
-        function closeConfirmModal() {
-            const modal = document.getElementById('confirm-modal');
-            modal.classList.add('hidden');
-            modal.classList.remove('flex');
-            pendingModalAction = null;
-        }
-
-        function openDeleteSongModal(songId) {
-            const target = songs.find(s => s.id === songId);
-            if (!target) return;
-            openConfirmModal({
-                icon: '🗑️',
-                title: 'ลบเพลงออกจากคิว?',
-                desc: `ต้องการลบเพลง "${target.songName}" ออกจากระบบทุกเครื่องใช่หรือไม่?`,
-                confirmText: 'ลบเพลงนี้',
+// ... existing code ... -->
                 onConfirm: async () => {
+                    if (isLocalMode) {
+                        allCloudSongs = allCloudSongs.filter(s => s.id !== songId);
+                        applyDailyFilterAndRender();
+                        showToast('ลบเพลงออกจากคิวแล้ว', 'info');
+                        return;
+                    }
                     if (!currentUser || !db) return;
                     try {
                         await deleteDoc(getSongDoc(songId));
@@ -923,6 +692,12 @@
                 desc: `จะลบรายการเพลงที่เปิดไปแล้วทั้งหมด ${played.length} เพลงออกจากทุกเครื่อง`,
                 confirmText: 'ล้างรายการ',
                 onConfirm: async () => {
+                    if (isLocalMode) {
+                        allCloudSongs = allCloudSongs.filter(s => s.status !== 'played');
+                        applyDailyFilterAndRender();
+                        showToast('ล้างเพลงที่เปิดไปแล้วเรียบร้อย 🧹', 'success');
+                        return;
+                    }
                     if (!currentUser || !db) return;
                     try {
                         await Promise.all(played.map(s => deleteDoc(getSongDoc(s.id))));
@@ -942,6 +717,13 @@
                 desc: 'เพลงที่กำลังเล่น คิวรอเปิด และประวัติของวันนี้จะถูกล้างออกทั้งหมดในทุกเครื่อง',
                 confirmText: 'รีเซ็ตทั้งหมด',
                 onConfirm: async () => {
+                    if (isLocalMode) {
+                        allCloudSongs = [];
+                        settings.isAccepting = true;
+                        applyDailyFilterAndRender();
+                        showToast('รีเซ็ตคิวเพลงวันนี้เรียบร้อยแล้ว 🔄', 'success');
+                        return;
+                    }
                     if (!currentUser || !db) return;
                     try {
                         await Promise.all(songs.map(s => deleteDoc(getSongDoc(s.id))));
@@ -958,315 +740,13 @@
                 }
             });
         }
-
-        // ==================== RENDERING ====================
-        function renderAll() {
-            renderFormState();
-            renderNowPlayingBoxes();
-            renderStudentQueue();
-            renderAdminList();
-        }
-
-        function renderFormState() {
-            const closedBanner = document.getElementById('closed-banner');
-            const submitBtn = document.getElementById('submitBtn');
-            const inputs = [
-                document.getElementById('studentId'),
-                document.getElementById('songName'),
-                document.getElementById('songLink')
-            ];
-            const adminToggle = document.getElementById('admin-toggle-open');
-            const adminStatusLabel = document.getElementById('admin-status-label');
-
-            if (adminToggle) adminToggle.checked = settings.isAccepting;
-            if (adminStatusLabel) {
-                adminStatusLabel.textContent = settings.isAccepting ? 'เปิดรับคำขอ' : 'ปิดรับคำขอ';
-                adminStatusLabel.className = settings.isAccepting
-                    ? 'text-xs font-semibold text-emerald-700'
-                    : 'text-xs font-semibold text-phiman-red';
-            }
-
-            if (settings.isAccepting) {
-                closedBanner.classList.add('hidden');
-                submitBtn.disabled = false;
-                inputs.forEach(el => { if (el) el.disabled = false; });
-            } else {
-                closedBanner.classList.remove('hidden');
-                submitBtn.disabled = true;
-                inputs.forEach(el => { if (el) el.disabled = true; });
-            }
-        }
-
-        function buildNowPlayingHTML(isAdmin) {
-            const playing = songs.find(s => s.status === 'playing');
-            if (!playing) {
-                return `
-                    <div class="bg-gradient-to-r from-gray-50 to-red-50/40 p-4 text-center">
-                        <div class="inline-flex items-center gap-1.5 text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">
-                            <span>🔇</span> ตอนนี้ยังไม่ได้เปิดเพลง
-                        </div>
-                        <p class="text-xs text-gray-400">
-                            ${isAdmin ? 'กดปุ่ม "เล่นเพลงที่ 1 + เปิดลิงก์" ด้านล่างเพื่อเริ่มเปิดเพลงได้เลย' : 'รอดีเจสภานักเรียนเปิดเพลงแรกของเช้านี้สักครู่นะครับ'}
-                        </p>
-                    </div>
-                `;
-            }
-
-            const linkInfo = getPlayableLink(playing);
-            return `
-                <div class="bg-gradient-to-r from-phiman-red via-[#C62828] to-phiman-redDark text-white p-4">
-                    <div class="flex items-center justify-between gap-2 mb-1.5">
-                        <div class="inline-flex items-center gap-2">
-                            <div class="flex items-end gap-[2.5px] h-3.5">
-                                <span class="eq-bar bg-amber-300"></span>
-                                <span class="eq-bar bg-white"></span>
-                                <span class="eq-bar bg-amber-200"></span>
-                                <span class="eq-bar bg-white"></span>
-                            </div>
-                            <span class="text-xs font-bold tracking-wide text-amber-200">กำลังเปิดอยู่ตอนนี้ (NOW PLAYING)</span>
-                        </div>
-                        <span class="text-[11px] bg-white/20 px-2 py-0.5 rounded-full font-medium">รหัส ${escapeHtml(playing.studentId)}</span>
-                    </div>
-
-                    <div class="text-base sm:text-lg font-bold leading-snug break-words">
-                        🎵 ${escapeHtml(playing.songName)}
-                    </div>
-
-                    <div class="mt-3 flex items-center justify-between gap-2 flex-wrap">
-                        <span class="text-xs text-red-100">ขอเข้ามาเมื่อ ${escapeHtml(playing.timestamp || '')}</span>
-                        <a href="${escapeHtml(linkInfo.url)}" target="_blank" rel="noopener noreferrer"
-                            class="inline-flex items-center gap-1.5 text-xs font-bold bg-white text-phiman-red hover:bg-amber-50 px-3 py-1.5 rounded-lg shadow-xs transition">
-                            <span>${linkInfo.isDirect ? '🔗 เปิดลิงก์เพลง' : '🔍 ค้นหาบน YouTube'}</span>
-                        </a>
-                    </div>
-                </div>
-            `;
-        }
-
-        function renderNowPlayingBoxes() {
-            const studentBox = document.getElementById('student-now-playing-box');
-            const adminBox = document.getElementById('admin-now-playing-box');
-            if (studentBox) studentBox.innerHTML = buildNowPlayingHTML(false);
-            if (adminBox) adminBox.innerHTML = buildNowPlayingHTML(true);
-        }
-
-        function renderStudentQueue() {
-            const listEl = document.getElementById('studentSongList');
-            const countEl = document.getElementById('student-queue-count');
-            const tabBadge = document.getElementById('tab-page-queue-badge');
-            const playedSection = document.getElementById('student-played-section');
-            const playedListEl = document.getElementById('studentPlayedList');
-
-            const queued = songs.filter(s => s.status === 'queued');
-            const played = songs.filter(s => s.status === 'played');
-            const playingCount = songs.some(s => s.status === 'playing') ? 1 : 0;
-
-            countEl.textContent = `${queued.length} เพลง`;
-            if (tabBadge) tabBadge.textContent = queued.length + playingCount;
-
-            if (queued.length === 0) {
-                listEl.innerHTML = `
-                    <div class="text-center py-8 px-4 rounded-xl bg-gray-50 border border-dashed border-gray-200">
-                        <div class="text-2xl mb-1">🎶</div>
-                        <p class="text-sm font-semibold text-gray-500">ยังไม่มีเพลงในคิวถัดไป</p>
-                        <p class="text-xs text-gray-400 mt-0.5">ไปที่หน้า "ขอเพลง" เพื่อส่งเพลงที่อยากฟังได้เลย!</p>
-                    </div>
-                `;
-            } else {
-                listEl.innerHTML = queued.map((song, idx) => {
-                    const queueNum = idx + 1;
-                    const linkInfo = getPlayableLink(song);
-                    const isFirst = queueNum === 1;
-                    return `
-                        <div class="rounded-xl p-3 border ${isFirst ? 'bg-red-50/80 border-phiman-redBorder' : 'bg-[#fff8f8] border-[#f5d5d5]'} transition">
-                            <div class="flex items-start justify-between gap-2">
-                                <div class="min-w-0 flex-1">
-                                    <div class="flex items-center gap-1.5 flex-wrap mb-1">
-                                        <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold ${isFirst ? 'bg-phiman-red text-white' : 'bg-red-100 text-phiman-red'}">
-                                            เพลงที่ ${queueNum}${isFirst ? ' (คิวถัดไป)' : ''}
-                                        </span>
-                                        <span class="text-[11px] text-gray-500">รหัส ${escapeHtml(song.studentId)} • ${escapeHtml(song.timestamp || '')}</span>
-                                    </div>
-                                    <div class="font-semibold text-sm text-gray-800 break-words">
-                                        ${escapeHtml(song.songName)}
-                                    </div>
-                                </div>
-                                ${linkInfo.isDirect ? `
-                                    <a href="${escapeHtml(linkInfo.url)}" target="_blank" rel="noopener noreferrer"
-                                        title="เปิดลิงก์เพลง"
-                                        class="shrink-0 w-8 h-8 rounded-lg bg-white border border-red-200 text-phiman-red hover:bg-phiman-red hover:text-white flex items-center justify-center text-xs transition">
-                                        🔗
-                                    </a>
-                                ` : ''}
-                            </div>
-                        </div>
-                    `;
-                }).join('');
-            }
-
-            if (played.length > 0) {
-                playedSection.classList.remove('hidden');
-                playedListEl.innerHTML = played.slice().reverse().map(song => `
-                    <div class="flex items-center justify-between gap-2 text-xs text-gray-500 bg-gray-50 px-3 py-2 rounded-lg border border-gray-100">
-                        <span class="truncate">✅ ${escapeHtml(song.songName)}</span>
-                        <span class="shrink-0 text-[11px] text-gray-400">รหัส ${escapeHtml(song.studentId)}</span>
-                    </div>
-                `).join('');
-            } else {
-                playedSection.classList.add('hidden');
-            }
-        }
-
-        function renderAdminList() {
-            const listEl = document.getElementById('adminSongList');
-            const countQueuedEl = document.getElementById('count-queued');
-            const countPlayedEl = document.getElementById('count-played');
-            const btnPlayNext = document.getElementById('btn-play-next');
-            const btnFinishCurrent = document.getElementById('btn-finish-current');
-
-            const queued = songs.filter(s => s.status === 'queued');
-            const played = songs.filter(s => s.status === 'played');
-            const hasPlaying = songs.some(s => s.status === 'playing');
-
-            if (countQueuedEl) countQueuedEl.textContent = queued.length;
-            if (countPlayedEl) countPlayedEl.textContent = played.length;
-            if (btnPlayNext) btnPlayNext.disabled = queued.length === 0;
-            if (btnFinishCurrent) btnFinishCurrent.disabled = !hasPlaying;
-
-            if (currentAdminTab === 'queue') {
-                if (queued.length === 0) {
-                    listEl.innerHTML = `
-                        <div class="text-center py-8 px-4 rounded-xl bg-gray-50 border border-dashed border-gray-200 text-sm text-gray-400">
-                            ไม่มีเพลงรอเปิดในคิวตอนนี้
-                        </div>
-                    `;
-                    return;
-                }
-
-                listEl.innerHTML = queued.map((song, idx) => {
-                    const queueNum = idx + 1;
-                    const linkInfo = getPlayableLink(song);
-                    const isFirst = idx === 0;
-                    const isLast = idx === queued.length - 1;
-
-                    return `
-                        <div class="rounded-xl p-3.5 bg-white border ${isFirst ? 'border-phiman-red ring-1 ring-red-100' : 'border-gray-200'} shadow-2xs space-y-2.5">
-                            <div class="flex items-start justify-between gap-2">
-                                <div class="min-w-0 flex-1">
-                                    <div class="flex items-center gap-1.5 flex-wrap mb-1">
-                                        <span class="px-2 py-0.5 rounded-md text-xs font-bold ${isFirst ? 'bg-phiman-red text-white' : 'bg-red-100 text-phiman-red'}">
-                                            เพลงที่ ${queueNum}
-                                        </span>
-                                        <span class="text-xs text-gray-500">รหัส ${escapeHtml(song.studentId)} • ${escapeHtml(song.timestamp || '')}</span>
-                                        ${linkInfo.isDirect
-                                            ? '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">มีลิงก์</span>'
-                                            : '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">ค้นหา YT</span>'
-                                        }
-                                    </div>
-                                    <div class="font-bold text-sm sm:text-base text-gray-800 break-words">
-                                        ${escapeHtml(song.songName)}
-                                    </div>
-                                </div>
-
-                                <!-- Reorder Up/Down -->
-                                <div class="flex flex-col gap-1 shrink-0">
-                                    <button onclick="moveQueuedSong('${song.id}', -1)" ${isFirst ? 'disabled' : ''}
-                                        title="เลื่อนขึ้น"
-                                        class="w-7 h-7 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold disabled:opacity-30 transition">
-                                        ▲
-                                    </button>
-                                    <button onclick="moveQueuedSong('${song.id}', 1)" ${isLast ? 'disabled' : ''}
-                                        title="เลื่อนลง"
-                                        class="w-7 h-7 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold disabled:opacity-30 transition">
-                                        ▼
-                                    </button>
-                                </div>
-                            </div>
-
-                            <!-- Admin Quick Action Buttons -->
-                            <div class="flex items-center gap-2 pt-1 border-t border-gray-100">
-                                <button onclick="playSongNow('${song.id}', true)"
-                                    class="flex-1 py-2 px-3 rounded-lg bg-phiman-red hover:bg-phiman-redDark text-white text-xs font-bold transition flex items-center justify-center gap-1">
-                                    <span>▶</span> เปิดเพลงนี้ + เปิดลิงก์
-                                </button>
-                                <button onclick="playSongNow('${song.id}', false)"
-                                    title="เปลี่ยนสถานะเป็นกำลังเล่นโดยไม่เปิดแท็บใหม่"
-                                    class="py-2 px-2.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition">
-                                    ตั้งกำลังเล่น
-                                </button>
-                                <button onclick="openDeleteSongModal('${song.id}')"
-                                    title="ลบเพลงนี้"
-                                    class="py-2 px-2.5 rounded-lg bg-gray-100 hover:bg-red-100 text-gray-600 hover:text-phiman-red text-xs font-bold transition">
-                                    🗑️
-                                </button>
-                            </div>
-                        </div>
-                    `;
-                }).join('');
-            } else {
-                if (played.length === 0) {
-                    listEl.innerHTML = `
-                        <div class="text-center py-8 px-4 rounded-xl bg-gray-50 border border-dashed border-gray-200 text-sm text-gray-400">
-                            ยังไม่มีเพลงที่เปิดไปแล้วในวันนี้
-                        </div>
-                    `;
-                    return;
-                }
-
-                listEl.innerHTML = played.slice().reverse().map(song => `
-                    <div class="rounded-xl p-3 bg-gray-50 border border-gray-200 flex items-center justify-between gap-2">
-                        <div class="min-w-0 flex-1">
-                            <div class="font-semibold text-sm text-gray-700 truncate">✅ ${escapeHtml(song.songName)}</div>
-                            <div class="text-xs text-gray-400">รหัส ${escapeHtml(song.studentId)} • ${escapeHtml(song.timestamp || '')}</div>
-                        </div>
-                        <div class="flex items-center gap-1.5 shrink-0">
-                            <button onclick="requeueSong('${song.id}')"
-                                class="py-1.5 px-2.5 rounded-lg bg-white border border-gray-200 hover:border-phiman-red text-xs font-semibold text-gray-600 hover:text-phiman-red transition">
-                                🔁 ใส่คิวใหม่
-                            </button>
-                            <button onclick="openDeleteSongModal('${song.id}')"
-                                class="py-1.5 px-2 rounded-lg bg-white border border-gray-200 hover:bg-red-50 text-xs text-gray-500 hover:text-phiman-red transition">
-                                🗑️
-                            </button>
-                        </div>
-                    </div>
-                `).join('');
-            }
-        }
-
-        // ==================== TOAST NOTIFICATION ====================
-        function showToast(message, type = 'info') {
-            const container = document.getElementById('toast-container');
-            if (!container) return;
-
-            const colors = {
-                success: 'bg-emerald-600 text-white',
-                error: 'bg-phiman-red text-white',
-                info: 'bg-gray-800 text-white'
-            };
-
-            const toast = document.createElement('div');
-            toast.className = `${colors[type] || colors.info} px-4 py-3 rounded-xl shadow-lg text-sm font-semibold text-center animate-fade-in pointer-events-auto`;
-            toast.textContent = message;
-
-            container.appendChild(toast);
-            setTimeout(() => {
-                toast.style.transition = 'opacity 0.25s ease';
-                toast.style.opacity = '0';
-                setTimeout(() => toast.remove(), 250);
-            }, 2600);
-        }
-
+// ... existing code ... -->
         // ==================== EVENT LISTENERS ====================
         document.getElementById('requestForm').addEventListener('submit', async function(e) {
             e.preventDefault();
 
             if (!settings.isAccepting) {
                 showToast('ขณะนี้สภานักเรียนปิดรับคำขอเพลงชั่วคราวครับ', 'error');
-                return;
-            }
-            if (!currentUser || !db) {
-                showToast('กำลังเชื่อมต่อระบบ กรุณารอสักครู่แล้วลองใหม่ครับ', 'error');
                 return;
             }
 
@@ -1301,8 +781,13 @@
             submitBtn.textContent = 'กำลังส่งข้อมูล...';
 
             try {
+                // รอให้การเชื่อมต่อระบบเสร็จสมบูรณ์ก่อน (กรณีผู้ใช้กดส่งทันทีหลังเปิดหน้าเว็บ)
+                if (authInitPromise) {
+                    await authInitPromise;
+                }
+
                 const nowMs = Date.now();
-                await addDoc(getSongsCollection(), {
+                const newSongPayload = {
                     studentId,
                     songName,
                     songLink,
@@ -1311,7 +796,18 @@
                     order: nowMs,
                     createdAt: nowMs,
                     dateKey: getTodayKey()
-                });
+                };
+
+                if (isLocalMode) {
+                    allCloudSongs.push({ id: 'local-' + nowMs, ...newSongPayload });
+                    applyDailyFilterAndRender();
+                } else {
+                    if (!currentUser || !db) {
+                        showToast('ยังไม่สามารถเชื่อมต่อระบบได้ กรุณาลองใหม่อีกครั้ง', 'error');
+                        return;
+                    }
+                    await addDoc(getSongsCollection(), newSongPayload);
+                }
 
                 this.reset();
                 showToast('ส่งคำขอเพลงสำเร็จ! กำลังพาไปดูคิวเพลง 🎵', 'success');
@@ -1328,56 +824,11 @@
                 submitBtn.textContent = 'ส่งข้อมูลให้สภานักเรียน';
             }
         });
-
-        // Admin PIN form handler
-        document.getElementById('pin-form').addEventListener('submit', function(e) {
-            e.preventDefault();
-            const input = document.getElementById('admin-pin-input');
-            const errMsg = document.getElementById('pin-error-msg');
-            if (input.value.trim() === ADMIN_PIN) {
-                isAdminAuthenticated = true;
-                closePinModal();
-                switchMode('admin');
-                showToast('เข้าสู่ระบบหลังบ้านดีเจเรียบร้อย 🎧', 'success');
-            } else {
-                errMsg.classList.remove('hidden');
-                input.value = '';
-                input.focus();
-            }
-        });
-
-        // Confirm Modal button handler
-        document.getElementById('modal-confirm-btn').addEventListener('click', async function() {
-            const action = pendingModalAction;
-            closeConfirmModal();
-            if (typeof action === 'function') {
-                await action();
-            }
-        });
-
-        // Expose functions to global scope for inline HTML onclick/onchange handlers
-        window.switchStudentPage = switchStudentPage;
-        window.handleAdminEntry = handleAdminEntry;
-        window.openPinModal = openPinModal;
-        window.closePinModal = closePinModal;
-        window.logoutAdmin = logoutAdmin;
-        window.switchMode = switchMode;
-        window.setAdminTab = setAdminTab;
-        window.toggleRequestsOpen = toggleRequestsOpen;
-        window.playSongNow = playSongNow;
-        window.playNextSong = playNextSong;
-        window.stopCurrentSong = stopCurrentSong;
-        window.moveQueuedSong = moveQueuedSong;
-        window.requeueSong = requeueSong;
-        window.openDeleteSongModal = openDeleteSongModal;
-        window.openClearPlayedModal = openClearPlayedModal;
-        window.openResetDayModal = openResetDayModal;
-        window.closeConfirmModal = closeConfirmModal;
-
+// ... existing code ... -->
         // ==================== START APP ====================
         updateTime();
         setInterval(updateTime, 1000);
-        initCloudSync();
+        authInitPromise = initCloudSync();
     </script>
 </body>
 </html>
